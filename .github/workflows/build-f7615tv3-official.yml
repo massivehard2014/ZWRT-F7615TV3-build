@@ -1,0 +1,138 @@
+name: build-zwrt-f7615tv3-official
+
+# One-click cloud build of ZTE ZXHN F7615TV3 using the UNMODIFIED upstream
+# fxfall/ZWRT @ next tree (NO local 4M-layout patch).
+#
+# This builds the official/upstream 2M-layout DTS image for A/B comparison
+# against the local 4M-layout patched build (build-f7615tv3.yml):
+#   upstream DTS: parameter tags 2M @0x500000, wlan 2M @0x700000,
+#                 usercfg 8M @0x900000, middle 6M @0x1100000 (no dbus node).
+# The kernel/ubi/fence area (>= 0x1700000) is identical in both builds, so
+# flashing this official image only writes kernel+ubi and leaves the OEM
+# read-only partitions untouched.
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "ZWRT branch/tag/commit in fxfall/ZWRT"
+        required: true
+        default: next
+
+concurrency:
+  group: build-zwrt-f7615tv3-official-${{ github.ref }}-${{ inputs.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 355
+    steps:
+      - name: Free disk space on runner
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL \
+            /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/go /opt/hostedtoolcache/Ruby \
+            /opt/hostedtoolcache/PyPy /opt/hostedtoolcache/node /usr/local/share/boost \
+            /usr/local/share/chromium /usr/lib/jvm /usr/lib/mono /usr/lib/firefox /opt/microsoft \
+            2>/dev/null || true
+          sudo apt-get clean
+          df -h /
+
+      - name: Checkout ZWRT (upstream, unpatched)
+        uses: actions/checkout@v4
+        with:
+          repository: fxfall/ZWRT
+          ref: ${{ inputs.ref }}
+          path: zwrt
+          fetch-depth: 1
+
+      - name: Show upstream F7615TV3 partition map (must be 2M layout)
+        run: |
+          git -C zwrt log -1 --format='ZWRT commit: %H %ci %s'
+          DTS=zwrt/target/linux/zte/files/arch/arm64/boot/dts/zte/zx279133-zte-f7615tv3.dts
+          echo "--- parameter tags ---"; grep -n 'label = "parameter tags"' -A3 "$DTS"
+          echo "--- wlan ---";           grep -n 'label = "wlan"' -A3 "$DTS"
+          echo "--- usercfg ---";        grep -n 'label = "usercfg"' -A3 "$DTS"
+          echo "--- middle ---";         grep -n 'label = "middle"' -A3 "$DTS"
+          if grep -q 'label = "middle"' "$DTS"; then
+            echo "OK: unmodified upstream 2M layout (middle partition present)"
+          else
+            echo "ERROR: expected upstream 2M layout with 'middle' partition" >&2
+            exit 1
+          fi
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
+            ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential \
+            bzip2 ccache clang cmake cpio curl device-tree-compiler dwarves ecj fastjar file \
+            flex gawk gettext gperf haveged help2man intltool libelf-dev libglib2.0-dev \
+            libgmp3-dev libltdl-dev libmpc-dev libmpfr-dev libncurses-dev libpython3-dev \
+            libreadline-dev libssl-dev libtool libyaml-dev libz-dev lld llvm lrzsz mkisofs \
+            msmtp nano ninja-build p7zip-full patch pkgconf python3 python3-pip python3-ply \
+            python3-docutils python3-pyelftools python3-setuptools qemu-utils re2c rsync scons \
+            squashfs-tools subversion swig texinfo uglifyjs upx-ucl unzip u-boot-tools vim \
+            wget xmlto xxd zlib1g-dev zstd
+
+      - name: Feeds update and install
+        working-directory: zwrt
+        run: |
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: Configure target zte_f7615tv3
+        working-directory: zwrt
+        run: |
+          printf '%s\n' \
+            'CONFIG_TARGET_zte=y' \
+            'CONFIG_TARGET_zte_zx279133=y' \
+            'CONFIG_TARGET_zte_zx279133_DEVICE_zte_f7615tv3=y' > .config
+          make defconfig
+          grep -q '^CONFIG_TARGET_zte_zx279133_DEVICE_zte_f7615tv3=y$' .config
+          echo "target enabled (upstream 2M layout)"
+
+      - name: Download source packages
+        working-directory: zwrt
+        run: make download -j8
+
+      - name: Build firmware
+        working-directory: zwrt
+        run: |
+          set -o pipefail
+          make -j$(nproc) 2>&1 | tee build.log | tail -n 120
+
+      - name: Collect artifacts
+        if: success()
+        working-directory: zwrt
+        run: |
+          mkdir -p out
+          cp -v bin/targets/zte/zx279133/*zte_f7615tv3*initramfs* out/ || true
+          cp -v bin/targets/zte/zx279133/*zte_f7615tv3*squashfs-sysupgrade.bin out/ || true
+          cp -v bin/targets/zte/zx279133/sha256sums out/ 2>/dev/null || true
+          {
+            echo "build: OFFICIAL upstream fxfall/ZWRT (unpatched 2M layout)"
+            echo "workflow_run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+            echo "zwrt_ref: ${{ inputs.ref }}"
+            git -C . log -1 --format='zwrt_commit: %H %ci %s'
+          } > out/BUILD_INFO.txt
+          ls -l out
+          ( cd out && sha256sum *f7615tv3* > SHA256SUMS.txt && cat SHA256SUMS.txt )
+
+      - name: Upload firmware artifact
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: zwrt-official-zte_f7615tv3-build${{ github.run_number }}
+          path: zwrt/out/*
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log-official-failed-run${{ github.run_number }}
+          path: zwrt/build.log
+          if-no-files-found: ignore
+          retention-days: 7
