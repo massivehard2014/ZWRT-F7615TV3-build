@@ -1,0 +1,7 @@
+{
+  "openwrt_device": "zte_f7615tv3",
+  "covers_variants": [
+    "ZTE ZXHN F7615TV3 (HW V3.0, vid=14, China Telecom FW 2024-06-11, U-Boot V4.3.0P1N16): 4M RO layout -- parameter tags 4M @0x500000, wlan 4M @0x900000, usercfg 8M @0xd00000, dbus 2M @0x1500000",
+    "ZTE ZXHN F7615TV3 (HW V3.0, vid=142, OEM U-Boot 2021.01): 2M RO layout -- parameter tags 2M @0x500000, wlan 2M @0x700000, usercfg 8M @0x900000, middle 6M @0x1100000"
+  ]
+}
