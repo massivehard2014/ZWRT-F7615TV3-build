@@ -1,0 +1,190 @@
+name: Validate zwrt-uboot F7615TV3 profile
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'zwrt-uboot-f7615tv3/**'
+      - '.github/workflows/validate-uboot-f7615tv3.yml'
+
+permissions:
+  contents: read
+
+env:
+  CROSS_COMPILE: aarch64-linux-gnu-
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout build repo (drafts)
+        uses: actions/checkout@v4
+
+      - name: Checkout fxfall/zwrt-uboot
+        uses: actions/checkout@v4
+        with:
+          repository: fxfall/zwrt-uboot
+          ref: main
+          path: uboot
+          fetch-depth: 1
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential bc bison flex \
+            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu libc6-dev-arm64-cross \
+            libssl-dev libgnutls28-dev uuid-dev swig device-tree-compiler \
+            python3 python3-dev python3-setuptools python3-pyelftools
+
+      - name: Apply draft and run official profile generator
+        run: |
+          set -euxo pipefail
+          DRAFT=zwrt-uboot-f7615tv3
+          cp -v "$DRAFT/tools/zwrt_zte/dts/zx279133-zte-f7615tv3.dts" uboot/tools/zwrt_zte/dts/
+          cp -v "$DRAFT/tools/zwrt_zte/overrides/f7615tv3.json" uboot/tools/zwrt_zte/overrides/
+          cd uboot
+          python3 tools/zwrt_zte/zwrt_dts_to_uboot.py --uboot-root . | tee /tmp/generator.log
+          echo '--- generator summary line ---'
+          grep -E 'f7615tv3|Generated' /tmp/generator.log || true
+          echo '--- git status --short ---'
+          git status --short | tee /tmp/uboot-git-status.txt
+          echo '--- git diff --stat ---'
+          git diff --stat | tee -a /tmp/uboot-git-status.txt
+          git diff --name-only > /tmp/mod.txt
+
+          echo '--- registration assertions ---'
+          grep -q 'defined(CONFIG_ZWRT_BOARD_F7615TV3)' board/zte/zx27913x/profiles/select.h
+          grep -q 'config ZWRT_BOARD_F7615TV3' board/zte/zx27913x/Kconfig.boards
+          grep -q '^CONFIG_ZWRT_BOARD_F7615TV3=y$' configs/zte_f7615tv3_defconfig
+          grep -q '^CONFIG_ZWRT_BOARD_F7615TV3=y$' configs/zte_f7615tv3_probe_defconfig
+          grep -q 'zx279133-zte-f7615tv3-uboot.dtb' arch/arm/dts/Makefile
+
+          python3 - <<'PY'
+          import json
+
+          m = json.load(open('tools/zwrt_zte/zwrt_boards_manifest.json'))
+          b = next(x for x in m['boards'] if x['slug'] == 'f7615tv3')
+          checks = {
+              'target_name': 'zte_f7615tv3',
+              'probe_target_name': 'zte_f7615tv3_probe',
+              'prod_defconfig': 'zte_f7615tv3_defconfig',
+              'probe_defconfig': 'zte_f7615tv3_probe_defconfig',
+              'dts_file': 'zx279133-zte-f7615tv3.dts',
+              'layout_name': 'zwrt-f7615tv3-dts',
+              'fence_start': 0x01700000,
+              'fence_end': 0x0ff00000,
+              'def_kern_off': 0x01700000,
+              'def_kern_size': 0x01000000,
+              'def_ubi_off': 0x02700000,
+              'def_ubi_size': 0x0d800000,
+              'ext_phy_mdio_bus': 0,
+              'ext_phy_addr': 1,
+              'phy_rst_gpio': 16,
+              'reset_key_gpio': 0,
+          }
+          for k, v in checks.items():
+              assert b[k] == v, (k, b[k], v)
+          assert len(b['gpio_leds']) == 5, b['gpio_leds']
+          assert [x['name'] for x in b['gpio_leds']] == ['power', 'los', 'wan', 'wlan', 'usb']
+          assert [x['gpio'] for x in b['gpio_leds']] == [5, 66, 67, 68, 69]
+          assert [x['role'] for x in b['gpio_leds']] == [0, 2, 3, 4, 6]
+          assert len(b['keys']) == 1 and b['keys'][0] == {'name': 'reset', 'gpio': 0, 'active_low': 1}
+          assert [p['name'] for p in b['ro_parts']] == ['u-boot', 'others', 'parameter tags', 'wlan', 'usercfg', 'dbus', 'bbt_reserved']
+          print('manifest assertions OK:', b['model'], b['compatibles'], b['covers_variants'])
+
+          allowed = {
+              'arch/arm/dts/Makefile',
+              'board/zte/zx27913x/Kconfig.boards',
+              'board/zte/zx27913x/profiles/select.h',
+              'tools/zwrt_zte/zwrt_boards_manifest.json',
+          }
+          mods = [l.strip() for l in open('/tmp/mod.txt') if l.strip()]
+          bad = [x for x in mods if x not in allowed and not x.startswith('tools/zwrt_zte/zwrt_integration/')]
+          assert not bad, ('unexpected tracked file changes:', bad)
+          print('modified tracked files (expected):', mods)
+          PY
+
+      - name: Verify profile and generated files are zero-diff vs draft
+        run: |
+          set -euo pipefail
+          cd uboot
+          : > /tmp/zerodiff.txt
+          rc=0
+          for f in \
+            board/zte/zx27913x/profiles/f7615tv3.h \
+            arch/arm/dts/zx279133-zte-f7615tv3-uboot.dts \
+            configs/zte_f7615tv3_defconfig \
+            configs/zte_f7615tv3_probe_defconfig; do
+            if diff -u "../zwrt-uboot-f7615tv3/$f" "$f" > /tmp/zd.diff; then
+              echo "ZERO-DIFF OK: $f" | tee -a /tmp/zerodiff.txt
+            else
+              echo "ZERO-DIFF FAIL: $f" | tee -a /tmp/zerodiff.txt
+              cat /tmp/zd.diff
+              rc=1
+            fi
+          done
+          echo '--- generated file sha256 ---' | tee -a /tmp/zerodiff.txt
+          sha256sum board/zte/zx27913x/profiles/f7615tv3.h board/zte/zx27913x/profiles/select.h \
+            board/zte/zx27913x/Kconfig.boards arch/arm/dts/zx279133-zte-f7615tv3-uboot.dts \
+            arch/arm/dts/Makefile configs/zte_f7615tv3_defconfig configs/zte_f7615tv3_probe_defconfig \
+            tools/zwrt_zte/zwrt_boards_manifest.json > /tmp/gen1.sha
+          cat /tmp/gen1.sha | tee -a /tmp/zerodiff.txt
+          python3 tools/zwrt_zte/zwrt_dts_to_uboot.py --uboot-root . > /tmp/generator2.log
+          echo '--- generator determinism (second run sha256sum -c) ---' | tee -a /tmp/zerodiff.txt
+          sha256sum -c /tmp/gen1.sha | tee -a /tmp/zerodiff.txt
+          exit $rc
+
+      - name: Build U-Boot images, host tests and ARM64 installer
+        run: |
+          set -euxo pipefail
+          cd uboot
+          mkdir -p out
+          BOARDS_FILTER="f7615tv3 f7615tv3_probe" bash tools/zwrt_zte/build_all_zwrt_zte.sh out
+          ls -lh out/*.uimg out/*.sym out/zwrt-bootctl-linux-arm64
+          python3 tools/zwrt_zte/test_zwrt_uboot_host.py out/*.uimg
+          uimg="$(ls -1 out/f7615tv3-zx279133-uboot*.uimg | head -n 1)"
+          test -s "$uimg"
+          bash tools/zwrt_zte/build_installer.sh --board f7615tv3 --cc "${CROSS_COMPILE}gcc" \
+            "$uimg" out/zwrt-uboot-install-f7615tv3
+          file out/zwrt-uboot-install-f7615tv3
+          cp /tmp/zerodiff.txt /tmp/generator.log /tmp/uboot-git-status.txt out/
+          (cd out && sha256sum *.uimg zwrt-uboot-install-f7615tv3 zwrt-bootctl-linux-arm64 > SHA256SUMS.txt && cat SHA256SUMS.txt)
+
+      - name: Write job summary
+        if: always()
+        run: |
+          {
+            echo '## zwrt-uboot F7615TV3 适配验证'
+            echo ''
+            echo '### 零差异比对'
+            echo '```'
+            cat /tmp/zerodiff.txt 2>/dev/null || echo 'zerodiff.txt not generated'
+            echo '```'
+            echo ''
+            echo '### 生成器改动文件（zwrt-uboot 内）'
+            echo '```'
+            cat /tmp/uboot-git-status.txt 2>/dev/null || echo 'git status not generated'
+            echo '```'
+            echo ''
+            echo '### 构建产物 SHA256'
+            echo '```'
+            cat uboot/out/SHA256SUMS.txt 2>/dev/null || echo 'SHA256SUMS.txt not generated'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload validation artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: f7615tv3-uboot-validation
+          path: |
+            uboot/out/*.uimg
+            uboot/out/*.sym
+            uboot/out/zwrt-bootctl-linux-arm64
+            uboot/out/zwrt-uboot-install-f7615tv3
+            uboot/out/SHA256SUMS.txt
+            uboot/out/zerodiff.txt
+            uboot/out/generator.log
+            uboot/out/uboot-git-status.txt
+          if-no-files-found: error
