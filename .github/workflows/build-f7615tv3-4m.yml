@@ -49,17 +49,19 @@ jobs:
         run: |
           set -euxo pipefail
           git -C zwrt log -1 --format='ZWRT commit: %H %ci %s'
-          DTS="zwrt/target/linux/zte/files/arch/arm64/boot/dts/zte/zx279133-zte-${DEVICE}.dts"
-          MK="zwrt/target/linux/zte/image/boards/community/zte_${DEVICE}.mk"
-          test -f "$DTS"
+          MK="zwrt/target/linux/zte/image/boards/community/${DEVICE}.mk"
           test -f "$MK"
-          grep -q "TARGET_DEVICES += zte_${DEVICE}" "$MK"
+          grep -q "^TARGET_DEVICES += ${DEVICE}$" "$MK"
+          DTS_BASE="$(sed -n 's/^[[:space:]]*DEVICE_DTS[[:space:]]*:=[[:space:]]*//p' "$MK" | head -n1)"
+          test -n "$DTS_BASE"
+          DTS="zwrt/target/linux/zte/files/arch/arm64/boot/dts/zte/${DTS_BASE}.dts"
+          test -f "$DTS"
           echo "--- 4M layout partitions ---"
           grep -n -E 'label = "(parameter tags|wlan|usercfg|dbus)"' -A2 "$DTS"
           grep -q 'label = "dbus"' "$DTS"
           echo "--- profile mk (head) ---"
           sed -n '1,60p' "$MK"
-          echo "OK: 4M layout profile zte_${DEVICE} present"
+          echo "OK: 4M layout profile ${DEVICE} present (DTS ${DTS_BASE}.dts)"
 
       - name: Install build dependencies
         run: |
